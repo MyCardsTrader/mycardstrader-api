@@ -1,8 +1,14 @@
-import { BadRequestException, NotFoundException } from "@nestjs/common";
+import {
+  BadRequestException,
+  NotFoundException,
+  ServiceUnavailableException,
+} from "@nestjs/common";
 import { CardScanService } from "./card-scan.service";
 import { CardPrintingResolver } from "./card-printing-resolver.service";
 import { OpenRouterService } from "./openrouter.service";
 import { CardScanStatus, ScanCardStatus } from "./card-scan.types";
+import { CardScanQueueService } from "./card-scan-queue.service";
+import { R2StorageService } from "./r2-storage.service";
 const printing = {
   scryfallId: "11111111-1111-4111-8111-111111111111",
   oracleId: "22222222-2222-4222-8222-222222222222",
@@ -21,6 +27,8 @@ describe("CardScanService qualification and ownership", () => {
       {} as OpenRouterService,
       {} as CardPrintingResolver,
       config as never,
+      {} as R2StorageService,
+      {} as CardScanQueueService,
     );
   });
   it("accepts a stored validated candidate and marks the scan ready", async () => {
@@ -115,6 +123,8 @@ describe("CardScanService processing", () => {
   };
   const vision = { recognizeCards: jest.fn() };
   const resolver = { resolveAll: jest.fn() };
+  const storage = { uploadOriginal: jest.fn() };
+  const queue = { enqueue: jest.fn() };
   const config = {
     getOrThrow: jest.fn((key: string) =>
       key.endsWith("maxImageBytes") ? 10 : "vision-model",
@@ -132,104 +142,66 @@ describe("CardScanService processing", () => {
       vision as unknown as OpenRouterService,
       resolver as unknown as CardPrintingResolver,
       config as never,
+      storage as unknown as R2StorageService,
+      queue as unknown as CardScanQueueService,
     );
-    model.create.mockResolvedValue({ id: "scan-1" });
+    storage.uploadOriginal.mockResolvedValue({
+      provider: "cloudflare-r2",
+      bucket: "private-scans",
+      jurisdiction: "eu",
+      objectKey: "card-scans/scan-1/original/checksum.png",
+      checksumSha256: "checksum",
+      contentType: "image/png",
+      width: 10,
+      height: 20,
+      byteSize: 5,
+      expiresAt: new Date("2027-01-15T00:00:00.000Z"),
+      archive: { status: "pending" },
+    });
+    model.create.mockImplementation((document) =>
+      Promise.resolve({ id: document._id.toString(), ...document }),
+    );
+    queue.enqueue.mockResolvedValue(undefined);
   });
-  it("processes and stores a ready scan", async () => {
-    vision.recognizeCards.mockResolvedValue({
-      cards: [{ name: "Sol Ring", quantity: 1 }],
-      model: "actual",
-      usage: { totalTokens: 5 },
-      reasoning: "The image shows Sol Ring.",
-    });
-    resolver.resolveAll.mockResolvedValue([
-      {
-        id: "card-1",
-        quantity: 1,
-        detected: {},
-        status: ScanCardStatus.RESOLVED,
-        resolved: printing,
-      },
-    ]);
-    model.findByIdAndUpdate.mockResolvedValue({
-      id: "scan-1",
-      status: CardScanStatus.READY,
-    });
-    await expect(service.createScan("user-1", file)).resolves.toMatchObject({
-      status: CardScanStatus.READY,
-    });
-    expect(model.findByIdAndUpdate).toHaveBeenCalledWith(
-      "scan-1",
-      expect.objectContaining({
-        $set: expect.objectContaining({
-          status: CardScanStatus.READY,
-          modelUsed: "actual",
-          reasoning: "The image shows Sol Ring.",
-        }),
+  it("stores the uploaded original and enqueues a queued processing scan", async () => {
+    const scan = await service.createScan("user-1", file);
+
+    const scanId = scan.id;
+    expect(storage.uploadOriginal).toHaveBeenCalledWith(scanId, file);
+    expect(model.create).toHaveBeenCalledWith({
+      _id: expect.anything(),
+      userId: "user-1",
+      status: CardScanStatus.PROCESSING,
+      cards: [],
+      progress: { stage: "queued" },
+      originalImage: expect.objectContaining({
+        objectKey: "card-scans/scan-1/original/checksum.png",
+        archive: { status: "pending" },
       }),
-      { returnDocument: "after" },
-    );
-  });
-  it("marks a scan needs_review when one result is unresolved", async () => {
-    vision.recognizeCards.mockResolvedValue({
-      cards: [{ name: "Unknown", quantity: 1 }],
-      model: "actual",
+      enqueuePending: false,
     });
-    resolver.resolveAll.mockResolvedValue([
-      {
-        id: "card-1",
-        quantity: 1,
-        detected: {},
-        status: ScanCardStatus.NOT_FOUND,
-      },
-    ]);
-    model.findByIdAndUpdate.mockResolvedValue({
-      id: "scan-1",
-      status: CardScanStatus.NEEDS_REVIEW,
-    });
-    await expect(service.createScan("user-1", file)).resolves.toMatchObject({
-      status: CardScanStatus.NEEDS_REVIEW,
+    expect(queue.enqueue).toHaveBeenCalledWith(scanId, "user-1");
+    expect(vision.recognizeCards).not.toHaveBeenCalled();
+    expect(resolver.resolveAll).not.toHaveBeenCalled();
+    expect(scan).toMatchObject({
+      status: CardScanStatus.PROCESSING,
+      progress: { stage: "queued" },
+      enqueuePending: false,
     });
   });
-  it.each([
-    { cards: [], message: "No Magic" },
-    { cards: [{ quantity: 60 }, { quantity: 1 }], message: "more than 60" },
-  ])(
-    "persists failed scans for unusable model results",
-    async ({ cards, message }) => {
-      vision.recognizeCards.mockResolvedValue({ cards, model: "actual" });
-      model.findByIdAndUpdate.mockResolvedValue({});
-      await expect(service.createScan("user-1", file)).rejects.toThrow(message);
-      expect(model.findByIdAndUpdate).toHaveBeenCalledWith("scan-1", {
-        $set: expect.objectContaining({ status: CardScanStatus.FAILED }),
-      });
-    },
-  );
-  it("persists a safe generic failure reason", async () => {
-    vision.recognizeCards.mockRejectedValue("provider failed");
+  it("keeps the scan retryable in Mongo when enqueueing fails", async () => {
+    queue.enqueue.mockRejectedValue(new Error("redis offline"));
     model.findByIdAndUpdate.mockResolvedValue({});
-    await expect(service.createScan("user-1", file)).rejects.toBe(
-      "provider failed",
-    );
-    expect(model.findByIdAndUpdate).toHaveBeenCalledWith("scan-1", {
-      $set: {
-        status: CardScanStatus.FAILED,
-        failureReason: "Card scan failed",
-      },
-    });
-  });
-  it("hides unexpected Error details", async () => {
-    vision.recognizeCards.mockRejectedValue(new Error("database secret"));
-    model.findByIdAndUpdate.mockResolvedValue({});
+
     await expect(service.createScan("user-1", file)).rejects.toThrow(
-      "database secret",
+      ServiceUnavailableException,
     );
-    expect(model.findByIdAndUpdate).toHaveBeenCalledWith("scan-1", {
-      $set: {
-        status: CardScanStatus.FAILED,
-        failureReason: "Card scan failed",
-      },
-    });
+
+    const persisted = model.create.mock.calls[0][0];
+    expect(model.findByIdAndUpdate).toHaveBeenCalledWith(
+      persisted._id.toString(),
+      { $set: { enqueuePending: true } },
+    );
   });
   it.each([
     [undefined, "One image"],

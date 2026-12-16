@@ -2,25 +2,27 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   Patch,
   Post,
   Query,
   Request,
+  Res,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
+import type { Response } from "express";
 import {
-  ApiBadGatewayResponse,
+  ApiAcceptedResponse,
   ApiBadRequestResponse,
   ApiBearerAuth,
   ApiBody,
   ApiConsumes,
-  ApiCreatedResponse,
   ApiForbiddenResponse,
-  ApiGatewayTimeoutResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -29,7 +31,6 @@ import {
   ApiServiceUnavailableResponse,
   ApiTags,
   ApiUnauthorizedResponse,
-  ApiUnprocessableEntityResponse,
 } from "@nestjs/swagger";
 import { JwtAuthGuard } from "../auth/jwt.guard";
 import { BulkImportAccessGuard } from "./bulk-import-access.guard";
@@ -48,15 +49,14 @@ import { CardScan } from "./schema/card-scan.schema";
 export class CardScanController {
   constructor(private readonly service: CardScanService) {}
   @Post()
+  @HttpCode(HttpStatus.ACCEPTED)
   @UseInterceptors(
     FileInterceptor("image", {
       limits: { files: 1, fileSize: DEFAULT_CARD_SCAN_MAX_IMAGE_BYTES },
     }),
   )
   @ApiConsumes("multipart/form-data")
-  @ApiOperation({
-    summary: "Recognize and validate up to 60 cards in one image",
-  })
+  @ApiOperation({ summary: "Queue an image for asynchronous card recognition" })
   @ApiBody({
     schema: {
       type: "object",
@@ -64,25 +64,26 @@ export class CardScanController {
       properties: { image: { type: "string", format: "binary" } },
     },
   })
-  @ApiCreatedResponse({ description: "Scan processed and stored." })
+  @ApiAcceptedResponse({
+    description:
+      "Original stored and recognition queued. Poll the Location URL.",
+  })
   @ApiBadRequestResponse({
     description: "Image is missing, too large, or unsupported.",
   })
   @ApiUnauthorizedResponse({ description: "Authentication is required." })
-  @ApiUnprocessableEntityResponse({
-    description:
-      "No cards were detected or more than 60 physical cards were detected.",
-  })
-  @ApiBadGatewayResponse({ description: "The model returned invalid data." })
-  @ApiGatewayTimeoutResponse({ description: "Card recognition timed out." })
   @ApiServiceUnavailableResponse({
-    description: "OpenRouter or Scryfall is unavailable.",
+    description: "The scan was stored but queue publication must be retried.",
   })
-  createScan(
+  async createScan(
     @Request() req,
     @UploadedFile() image?: UploadedImage,
+    @Res({ passthrough: true }) response?: Response,
   ): Promise<CardScan> {
-    return this.service.createScan(req.user.userId, image);
+    const scan = await this.service.createScan(req.user.userId, image);
+    response?.setHeader("Location", `/card-scans/${scan.id}`);
+    response?.setHeader("Retry-After", "2");
+    return scan;
   }
   @Get()
   @ApiOperation({ summary: "List the authenticated user's card scans" })

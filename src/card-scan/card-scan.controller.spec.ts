@@ -15,11 +15,17 @@ describe("CardScanController", () => {
     jest.clearAllMocks();
     controller = new CardScanController(service as unknown as CardScanService);
   });
-  it("delegates scan creation with the authenticated user", async () => {
+  it("delegates scan creation with the authenticated user and returns polling headers", async () => {
     const image = { buffer: Buffer.from("x"), mimetype: "image/png", size: 1 };
+    const response = { setHeader: jest.fn() };
     service.createScan.mockResolvedValue({ id: "scan-1" });
-    await controller.createScan(req, image);
+    await controller.createScan(req, image, response as never);
     expect(service.createScan).toHaveBeenCalledWith("user-1", image);
+    expect(response.setHeader).toHaveBeenCalledWith(
+      "Location",
+      "/card-scans/scan-1",
+    );
+    expect(response.setHeader).toHaveBeenCalledWith("Retry-After", "2");
   });
   it("delegates owned scan listing", async () => {
     service.listScans.mockResolvedValue([]);
