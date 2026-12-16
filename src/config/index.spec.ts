@@ -19,6 +19,12 @@ describe("config", () => {
 
   beforeEach(() => {
     process.env = { ...originalEnv };
+    delete process.env.OPENROUTER_API_KEY;
+    delete process.env.R2_ACCESS_KEY_ID;
+    delete process.env.R2_SECRET_ACCESS_KEY;
+    delete process.env.R2_ENDPOINT;
+    delete process.env.R2_BUCKET_NAME;
+    delete process.env.REDIS_URL;
   });
 
   afterAll(() => {
@@ -135,12 +141,37 @@ describe("config", () => {
   });
 
   describe("cardScanConfig", () => {
+    it("maps asynchronous queue and private R2 settings", () => {
+      process.env.CARD_SCAN_QUEUE_NAME = "scan-jobs";
+      process.env.REDIS_URL = "redis://localhost:6380";
+      process.env.R2_ENDPOINT = "http://localhost:9000";
+      process.env.R2_REGION = "auto";
+      process.env.R2_BUCKET_NAME = "private-scans";
+      process.env.R2_ACCESS_KEY_ID = "access";
+      process.env.R2_SECRET_ACCESS_KEY = "secret";
+      process.env.CARD_SCAN_ASSET_TTL_DAYS = "30";
+      process.env.CARD_SCAN_SIGNED_URL_TTL_SECONDS = "300";
+
+      expect(cardScanConfig()).toMatchObject({
+        queueName: "scan-jobs",
+        redisUrl: "redis://localhost:6380",
+        r2: {
+          endpoint: "http://localhost:9000",
+          region: "auto",
+          bucket: "private-scans",
+          accessKeyId: "access",
+          secretAccessKey: "secret",
+        },
+        assetTtlDays: 30,
+        signedUrlTtlSeconds: 300,
+      });
+    });
     it("maps configured scan settings", () => {
       process.env.OPENROUTER_API_KEY = "key";
       process.env.OPENROUTER_MODEL = "model";
       process.env.CARD_SCAN_HTTP_TIMEOUT_MS = "500";
       process.env.CARD_SCAN_MAX_IMAGE_BYTES = "1000";
-      expect(cardScanConfig()).toEqual({
+      expect(cardScanConfig()).toMatchObject({
         openRouterApiKey: "key",
         openRouterModel: "model",
         externalHttpTimeoutMs: 500,
@@ -152,7 +183,7 @@ describe("config", () => {
       delete process.env.OPENROUTER_MODEL;
       delete process.env.CARD_SCAN_HTTP_TIMEOUT_MS;
       delete process.env.CARD_SCAN_MAX_IMAGE_BYTES;
-      expect(cardScanConfig()).toEqual({
+      expect(cardScanConfig()).toMatchObject({
         openRouterApiKey: "",
         openRouterModel: DEFAULT_OPENROUTER_MODEL,
         externalHttpTimeoutMs: DEFAULT_EXTERNAL_HTTP_TIMEOUT_MS,

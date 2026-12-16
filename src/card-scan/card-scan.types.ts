@@ -77,6 +77,28 @@ export interface UploadedImage {
   mimetype: string;
   size: number;
 }
+export interface ImageArchiveManifest {
+  status: "pending" | "exported" | "verified" | "failed";
+  uri?: string;
+  exportedAt?: Date;
+  verifiedAt?: Date;
+  checksumSha256?: string;
+  exportBatchId?: string;
+}
+export interface ImageAsset {
+  provider: "cloudflare-r2";
+  bucket: string;
+  jurisdiction: "eu";
+  objectKey: string;
+  checksumSha256: string;
+  etag?: string;
+  contentType: "image/jpeg" | "image/png" | "image/webp";
+  width: number;
+  height: number;
+  byteSize: number;
+  expiresAt: Date;
+  archive: ImageArchiveManifest;
+}
 export interface VisionRecognitionResult {
   cards: CardRecognitionCandidate[];
   reasoning?: string;

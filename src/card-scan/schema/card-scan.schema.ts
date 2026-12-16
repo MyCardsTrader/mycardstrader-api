@@ -2,6 +2,7 @@ import { Prop, Schema, SchemaFactory } from "@nestjs/mongoose";
 import { HydratedDocument } from "mongoose";
 import {
   CardScanStatus,
+  ImageAsset,
   SCRYFALL_LANGUAGES,
   ScanCardStatus,
   ScryfallLanguage,
@@ -47,6 +48,47 @@ export class CardScanUsage {
   @Prop() totalTokens?: number;
   @Prop() cost?: number;
 }
+@Schema({ _id: false })
+export class ImageArchiveManifest {
+  @Prop({
+    required: true,
+    enum: ["pending", "exported", "verified", "failed"],
+    default: "pending",
+  })
+  status: "pending" | "exported" | "verified" | "failed";
+  @Prop() uri?: string;
+  @Prop() exportedAt?: Date;
+  @Prop() verifiedAt?: Date;
+  @Prop() checksumSha256?: string;
+  @Prop() exportBatchId?: string;
+}
+@Schema({ _id: false })
+export class StoredImageAsset implements ImageAsset {
+  @Prop({ required: true, enum: ["cloudflare-r2"] })
+  provider: "cloudflare-r2";
+  @Prop({ required: true }) bucket: string;
+  @Prop({ required: true, enum: ["eu"] }) jurisdiction: "eu";
+  @Prop({ required: true }) objectKey: string;
+  @Prop({ required: true }) checksumSha256: string;
+  @Prop() etag?: string;
+  @Prop({ required: true, enum: ["image/jpeg", "image/png", "image/webp"] })
+  contentType: "image/jpeg" | "image/png" | "image/webp";
+  @Prop({ required: true, min: 1 }) width: number;
+  @Prop({ required: true, min: 1 }) height: number;
+  @Prop({ required: true, min: 1 }) byteSize: number;
+  @Prop({ required: true }) expiresAt: Date;
+  @Prop({
+    required: true,
+    type: SchemaFactory.createForClass(ImageArchiveManifest),
+  })
+  archive: ImageArchiveManifest;
+}
+@Schema({ _id: false })
+export class CardScanProgress {
+  @Prop({ required: true }) stage: string;
+  @Prop({ min: 0 }) processed?: number;
+  @Prop({ min: 0 }) total?: number;
+}
 @Schema({ timestamps: true, toJSON: { versionKey: false } })
 export class CardScan {
   @Prop({ required: true, index: true }) userId: string;
@@ -55,11 +97,23 @@ export class CardScan {
   status: CardScanStatus;
   @Prop({ required: true, type: [SchemaFactory.createForClass(ScanCard)] })
   cards: ScanCard[];
-  @Prop({ required: true }) modelUsed: string;
+  @Prop() modelUsed?: string;
   @Prop({ type: SchemaFactory.createForClass(CardScanUsage) })
   usage?: CardScanUsage;
   @Prop({ select: false, maxlength: 32_768 }) reasoning?: string;
   @Prop() failureReason?: string;
+  @Prop({
+    required: true,
+    type: SchemaFactory.createForClass(CardScanProgress),
+  })
+  progress: CardScanProgress;
+  @Prop({
+    required: true,
+    type: SchemaFactory.createForClass(StoredImageAsset),
+  })
+  originalImage: StoredImageAsset;
+  @Prop({ required: true, default: false, index: true })
+  enqueuePending: boolean;
   createdAt?: Date;
   updatedAt?: Date;
 }
